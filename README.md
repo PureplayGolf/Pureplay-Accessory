@@ -21,7 +21,8 @@ your app or plugin via the following online form;
 
 |Path|What it is|
 |-|-|
-|[`docs/protocol.md`](docs/protocol.md)|The Version 1 specification: connecting, pairing, events, the snapshot, commands|
+|[`docs/protocol.md`](docs/protocol.md)|The Version 1.1 specification: connecting, pairing, events, the snapshot, commands|
+|[`CHANGELOG.md`](CHANGELOG.md)|What changed in each Pureplay update, breaking changes first|
 |[`examples/browser`](examples/browser)|A minimal overlay client - one HTML file, no dependencies|
 |[`examples/test-client`](examples/test-client)|A full test client that exercises every message, command and error|
 

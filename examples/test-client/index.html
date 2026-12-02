@@ -202,6 +202,36 @@
     </div>
 
     <div class="panel">
+      <h2>Launch monitor</h2>
+      <div id="v11Lm"><p class="note">No launch monitor state yet (protocol 1.1).</p></div>
+    </div>
+
+    <div class="panel">
+      <h2>Round and conditions</h2>
+      <div id="v11Round"><p class="note">No round settings yet (protocol 1.1).</p></div>
+    </div>
+
+    <div class="panel">
+      <h2>Before the shot</h2>
+      <div id="v11PreShot"><p class="note">No lie seen yet.</p></div>
+    </div>
+
+    <div class="panel">
+      <h2>Course and scorecard</h2>
+      <div id="v11Card"><p class="note">No course yet (protocol 1.1).</p></div>
+    </div>
+
+    <div class="panel">
+      <h2>Wagers</h2>
+      <div id="v11Wagers"><p class="note">No wagers yet (protocol 1.1).</p></div>
+    </div>
+
+    <div class="panel">
+      <h2>Last shot</h2>
+      <div id="v11Shot"><p class="note">No shot.launched yet.</p></div>
+    </div>
+
+    <div class="panel">
       <h2>Snapshot</h2>
       <div id="snapSummary"><p class="note">No snapshot yet.</p></div>
       <div class="btns">
@@ -232,12 +262,16 @@
 <script>
 "use strict";
 
-// Every event in the Version 1 spec, so the tally shows which you have not seen yet.
+// Every event in the Version 1.1 spec, so the tally shows which you have not seen yet.
 const EVENTS = ["state.snapshot", "shot.ready_changed",
-                "match.started", "match.ended", "match.paused", "match.resumed", "context.invalidated",
+                "match.started", "match.ended", "match.paused", "match.resumed", "match.settings_changed", "wagers.updated", "context.invalidated",
+                "session.mode_changed",
+                "launch_monitor.connected", "launch_monitor.disconnected", "launch_monitor.ready_changed",
+                "launch_monitor.armed", "launch_monitor.disarmed",
                 "hole.started", "hole.completed", "turn.changed", "phase.changed",
                 "player.joined", "player.left", "player.changed", "player.club_changed", "player.aim_changed", "player.bag_changed",
-                "shot.initialized", "shot.launched", "shot.completed", "shot.cancelled", "shot.replayed",
+                "shot.initialized", "shot.launched", "shot.impact", "shot.completed", "shot.cancelled", "shot.replayed",
+                "replay.started", "replay.ended",
                 "lie.changed", "ruling.required", "ruling.resolved", "score.updated"];
 
 const TOKEN_KEY = "ppaccessory_token";
@@ -393,6 +427,7 @@ function route(msg, rawText) {
       lastSeq = msg.seq;
       $("seqPill").textContent = "seq " + msg.seq;
     }
+    v11OnEvent(msg.event || "", msg.data);
     if (msg.event === "state.snapshot") {
       lastSnapshot = msg.data;
       renderSnapshot(msg.data);
@@ -409,7 +444,7 @@ function route(msg, rawText) {
   if (t === "hello") {
     const d = msg.data || {};
     $("serverPill").hidden = false;
-    $("serverPill").textContent = d.game + " | " + d.protocol + " v" + d.version;
+    $("serverPill").textContent = d.game + " | " + d.protocol + " v" + d.version + "." + (d.minorVersion || 0);
     log("good", "<- hello: " + rawText);
     // Auto-replay a saved token, which is what a real accessory would do.
     if ($("token").value.trim() !== "") {
@@ -466,6 +501,262 @@ function showPairHint(message) {
 }
 
 // ---- rendering -------------------------------------------------------------
+// ---- protocol 1.1 panels ----------------------------------------------------
+// Launch monitor, round settings and wind, the pre-shot lie figures, the course table with every
+// player's scorecard, and the last shot's launch monitor and club data. Fed by v11OnEvent, which
+// takes every event (the snapshot included) and keeps what these panels show.
+const v11 = { session: null, settings: null, course: null, cards: {}, names: {}, colors: {}, shot: null, wagers: null };
+
+function v11Text(v) { return v === undefined || v === null || v === "" ? "-" : String(v); }
+function v11Num(v, dp, unit) { return typeof v === "number" ? v.toFixed(dp) + (unit || "") : "-"; }
+function v11Row(k, v) { return "<dt>" + esc(k) + "</dt><dd>" + esc(v11Text(v)) + "</dd>"; }
+function v11Pill(text, kind) { return '<span class="pill' + (kind ? " " + kind : "") + '">' + esc(text) + "</span>"; }
+
+function v11Compass(deg) {
+  if (typeof deg !== "number") { return ""; }
+  const names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  return names[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+}
+
+function v11OnEvent(name, d) {
+  d = d || {};
+  if (name === "context.invalidated") {
+    v11.settings = null; v11.course = null; v11.cards = {}; v11.names = {}; v11.colors = {}; v11.shot = null; v11.wagers = null;
+    v11RenderRound(); v11RenderCard(); v11RenderShot(); v11RenderWagers();
+    return;
+  }
+  if (name === "state.snapshot") {
+    v11.session = d.session || null;
+    v11.settings = d.settings || null;
+    v11.course = d.course || null;
+    v11.cards = {};
+    (d.scorecard || []).forEach(c => { v11.cards[c.playerId] = (c.holes || []).slice(); });
+    v11.names = {};
+    v11.colors = {};
+    (d.players || []).forEach(p => { v11.names[p.playerId] = p.name; v11.colors[p.playerId] = v11Text(p.color) + " " + v11Text(p.colorName); });
+    v11RenderLm(d.launchMonitor);
+    v11RenderRound();
+    v11RenderPreShot(d.lie, null);
+    v11RenderCard();
+    v11.wagers = d.wagers || null;
+    v11RenderWagers();
+    return;
+  }
+  if (name.indexOf("launch_monitor.") === 0) { v11RenderLm(d, name); }
+  if (name === "wagers.updated") { v11.wagers = d.wagers || null; v11RenderWagers(d.changedHoles); }
+  if (name === "session.mode_changed") { v11.session = Object.assign({}, v11.session || {}, { mode: d.mode, drill: d.drill }); v11RenderRound(); }
+  if (name === "match.settings_changed") { v11.settings = d.settings || null; v11RenderRound(); }
+  if (name === "match.started") {
+    v11.settings = d.settings || null;
+    if (Array.isArray(d.holes)) {
+      v11.course = { displayName: d.courseName, holeCount: d.holeCount, totalPar: d.totalPar, roundPar: d.roundPar, holes: d.holes };
+    }
+    v11.cards = {};
+    v11RenderRound(); v11RenderCard();
+  }
+  if (name === "player.joined") { v11.names[d.playerId] = d.name; v11.colors[d.playerId] = v11Text(d.color) + " " + v11Text(d.colorName); v11RenderCard(); v11RenderRound(); }
+  if (name === "player.changed" && d.current) { v11.names[d.playerId] = d.current.name; v11RenderCard(); }
+  if (name === "player.left") { delete v11.names[d.playerId]; delete v11.cards[d.playerId]; v11RenderCard(); }
+  if (name === "lie.changed") { v11RenderPreShot(d, d.reason); }
+  if (name === "hole.completed" && Array.isArray(d.results)) {
+    // The event's rows are the hole just finished; the snapshot's scorecard has the same figures.
+    d.results.forEach(r => {
+      const rows = (v11.cards[r.playerId] || []).filter(h => h.holeNumber !== d.holeNumber);
+      rows.push({ holeNumber: d.holeNumber, strokes: r.holeStrokes, putts: r.putts, gimme: r.gimme,
+                  fairwayInRegulation: r.fairwayInRegulation, greenInRegulation: r.greenInRegulation, holedOut: r.holedOut, conceded: r.conceded });
+      v11.cards[r.playerId] = rows;
+    });
+    v11RenderCard();
+  }
+  if (name === "shot.launched") { v11.shot = { launched: d, completed: null, impacts: [] }; v11RenderShot(); }
+  if (name === "shot.impact" && v11.shot && v11.shot.launched && v11.shot.launched.shotId === d.shotId) { v11.shot.impacts.push(d); v11RenderShot(); }
+  if (name === "shot.completed") {
+    const same = v11.shot && v11.shot.launched && v11.shot.launched.shotId === d.shotId;
+    v11.shot = { launched: same ? v11.shot.launched : null, completed: d, impacts: same ? v11.shot.impacts : [] };
+    v11RenderShot();
+  }
+}
+
+function v11RenderLm(lm, eventName) {
+  if (!lm) { return; }
+  $("v11Lm").innerHTML = "<div>" +
+    v11Pill("armed: " + !!lm.armed, lm.armed ? "ok" : "err") +
+    v11Pill("connected: " + !!lm.connected, lm.connected ? "ok" : "err") +
+    v11Pill("readyState " + v11Text(lm.readyState)) +
+    v11Pill("ballDetected: " + (lm.ballDetected === null || lm.ballDetected === undefined ? "null (device cannot sense the ball)" : lm.ballDetected)) +
+    '</div><dl class="kv" style="margin-top:6px">' +
+    v11Row("name", lm.name) + v11Row("connection", lm.connection) +
+    (eventName ? v11Row("last event", eventName) : "") + "</dl>";
+}
+
+function v11RenderRound() {
+  const se = v11.session || {}, st = v11.settings;
+  let html = '<dl class="kv">' + v11Row("mode", se.mode) + v11Row("drill", se.drill);
+  if (st) {
+    const c = st.conditions || {}, p = st.putting || {};
+    html += v11Row("format", v11Text(st.format) + " / " + v11Text(st.scoringModel) + " / " + v11Text(st.teamStructure)) +
+      v11Row("holes in play", Array.isArray(st.holes) ? st.holes.join(" ") : null) +
+      v11Row("teams", (st.teams || []).map(t => v11Text(t.name) + " = " + v11Text(t.color) + " " + v11Text(t.colorName)).join(", ")) +
+      v11Row("player colours", Object.keys(v11.colors).map(id => v11Text(v11.names[id]) + " = " + v11.colors[id]).join(", ")) +
+      v11Row("wind", v11Text(c.wind) + ", " + v11Num(c.windSpeedMs, 1, " m/s") + " blowing toward " + v11Num(c.windTowardDeg, 0, " deg") + " " + v11Compass(c.windTowardDeg)) +
+      v11Row("green speed", v11Num(c.greenSpeedStimp, 1, " stimp")) +
+      v11Row("putting", v11Text(p.mode) + (p.gimme ? ", gimme inside " + v11Num(p.gimmeRadiusM, 2, " m") : ", no gimme"));
+  } else {
+    html += v11Row("settings", "null (no round set up)");
+  }
+  $("v11Round").innerHTML = html + "</dl>";
+}
+
+function v11Range(lo, hi) {
+  if (typeof lo !== "number" || typeof hi !== "number") { return "-"; }
+  return lo === hi ? lo + "%" : lo + "% - " + hi + "%";
+}
+
+function v11Elevation(m) {
+  if (typeof m !== "number") { return "null"; }
+  return Math.abs(m).toFixed(1) + " m " + (m > 0.05 ? "UPHILL" : m < -0.05 ? "DOWNHILL" : "level");
+}
+
+function v11RenderPreShot(l, reason) {
+  if (!l) { $("v11PreShot").innerHTML = "<p class='note'>lie: null (no ball at rest).</p>"; return; }
+  const ud = l.slopeUpDownDeg, lr = l.slopeLeftRightDeg;
+  $("v11PreShot").innerHTML = '<dl class="kv">' +
+    v11Row("surface", l.surface) +
+    v11Row("power", v11Range(l.powerMinPct, l.powerMaxPct)) +
+    v11Row("spin", v11Range(l.spinMinPct, l.spinMaxPct)) +
+    v11Row("to aim marker", v11Elevation(l.elevationToAimM)) +
+    v11Row("to pin", v11Elevation(l.elevationToPinM)) +
+    v11Row("slope ahead", typeof ud === "number" ? Math.abs(ud).toFixed(1) + " deg " + (ud > 0.05 ? "UPHILL" : ud < -0.05 ? "DOWNHILL" : "flat") : "-") +
+    v11Row("slope across", typeof lr === "number" ? Math.abs(lr).toFixed(1) + " deg, falls away to the " + (lr > 0.05 ? "LEFT" : lr < -0.05 ? "RIGHT" : "neither side") : "-") +
+    (reason ? v11Row("reason", reason) : "") + "</dl>";
+}
+
+// One letter per hole: Y made / hit, L R S(hort) O(ver) the miss, - not applicable, ? null.
+function v11Reg(v) {
+  if (v === undefined || v === null) { return "?"; }
+  if (v === "Made" || v === "Fairway") { return "Y"; }
+  if (v === "NotApplicable") { return "-"; }
+  if (v === "Long") { return "O"; }
+  return String(v).charAt(0);
+}
+
+function v11RenderCard() {
+  const co = v11.course;
+  if (!co) { $("v11Card").innerHTML = "<p class='note'>course: null.</p>"; return; }
+  const holes = Array.isArray(co.holes) ? co.holes : [];
+  let html = '<dl class="kv">' +
+    v11Row("course", v11Text(co.displayName) + ", " + holes.length + " holes") +
+    v11Row("par", "course " + v11Text(co.totalPar) + ", this round " + v11Text(co.roundPar)) + "</dl>";
+  if (!holes.length) { $("v11Card").innerHTML = html + "<p class='note'>No hole table (a 1.0 game).</p>"; return; }
+
+  const cell = (v) => "<td>" + esc(v11Text(v)) + "</td>";
+  html += '<div style="overflow-x:auto"><table style="margin-top:8px"><tr><th>hole</th>' +
+    holes.map(h => "<th" + (h.inPlay === false ? ' style="opacity:.4"' : "") + ">" + h.number + "</th>").join("") + "<th>tot</th></tr>";
+  html += "<tr><td>par</td>" + holes.map(h => cell(h.par)).join("") + cell(co.roundPar) + "</tr>";
+  html += "<tr><td>SI</td>" + holes.map(h => cell(h.strokeIndex)).join("") + "<td></td></tr>";
+  const tees = {};
+  holes.forEach(h => (h.yardages || []).forEach(y => { tees[y.tee] = true; }));
+  Object.keys(tees).forEach(tee => {
+    let total = 0;
+    html += "<tr><td>" + esc(tee) + " yd</td>" + holes.map(h => {
+      const y = (h.yardages || []).find(x => x.tee === tee);
+      if (y && h.inPlay !== false) { total += y.yards; }
+      return cell(y ? y.yards : null);
+    }).join("") + cell(total) + "</tr>";
+  });
+
+  Object.keys(v11.names).forEach(id => {
+    const rows = v11.cards[id] || [];
+    const at = (n) => rows.find(r => r.holeNumber === n);
+    let strokes = 0, putts = 0, fir = 0, gir = 0;
+    rows.forEach(r => {
+      strokes += r.strokes || 0; putts += r.putts || 0;
+      if (r.fairwayInRegulation === "Fairway") { fir++; }
+      if (r.greenInRegulation === "Made") { gir++; }
+    });
+    const label = esc(v11Text(v11.names[id])) + " (p" + esc(id) + ")";
+    html += '<tr><td colspan="' + (holes.length + 2) + '" style="color:var(--muted)">' + label + "</td></tr>";
+    html += "<tr><td>strokes</td>" + holes.map(h => cell(at(h.number) ? v11Text(at(h.number).strokes) + (at(h.number).conceded ? "c" : "") : "")).join("") + cell(strokes) + "</tr>";
+    html += "<tr><td>putts</td>" + holes.map(h => { const r = at(h.number); return cell(r ? v11Text(r.putts) + (r.gimme ? "g" : "") : ""); }).join("") + cell(putts) + "</tr>";
+    html += "<tr><td>fairway</td>" + holes.map(h => cell(at(h.number) ? v11Reg(at(h.number).fairwayInRegulation) : "")).join("") + cell(fir) + "</tr>";
+    html += "<tr><td>green</td>" + holes.map(h => cell(at(h.number) ? v11Reg(at(h.number).greenInRegulation) : "")).join("") + cell(gir) + "</tr>";
+  });
+  $("v11Card").innerHTML = html + "</table></div><p class='note'>strokes: c = conceded. putts: g = the last one was a gimme. fairway / green: " +
+    "Y hit, L R S(hort) O(ver) the miss, - not applicable, ? null (a team's row).</p>";
+}
+
+function v11WagerMark(m, withHole) {
+  if (!m) { return ""; }
+  return "p" + m.playerId + " " + v11Num(m.distanceM, 1, " m") + (withHole ? " (hole " + m.holeNumber + ")" : "");
+}
+
+function v11RenderWagers(changedHoles) {
+  const w = v11.wagers;
+  if (!w) { $("v11Wagers").innerHTML = "<p class='note'>wagers: null (no round set up).</p>"; return; }
+  const who = (playerId, teamIndex) => typeof teamIndex === "number" ? "team " + teamIndex
+    : typeof playerId === "number" ? v11Text(v11.names[playerId]) + " (p" + playerId + ")" : "-";
+  const le = w.leaders || {};
+  let html = "<div>" + v11Pill("money riding: " + !!w.enabled, w.enabled ? "ok" : "") +
+    (w.skins ? v11Pill("skins at stake: " + w.skins.atStake, "warn") : v11Pill("skins: not played")) +
+    (changedHoles && changedHoles.length ? v11Pill("changed: hole " + changedHoles.join(", ")) : "") + "</div>";
+  html += '<dl class="kv" style="margin-top:6px">' +
+    (w.skins ? v11Row("skins won", (w.skins.totals || []).map(t => who(t.playerId, t.teamIndex) + ": " + t.skins).join(", ")) : "") +
+    v11Row("nearest pin par 3", v11WagerMark(le.nearestThePinPar3, true)) +
+    v11Row("nearest pin par 4", v11WagerMark(le.nearestThePinPar4, true)) +
+    v11Row("nearest pin par 5", v11WagerMark(le.nearestThePinPar5, true)) +
+    v11Row("longest drive (fairway)", v11WagerMark(le.longestDrive, true)) +
+    v11Row("longest drive (any lie)", v11WagerMark(le.longestDriveAnyLie, true)) + "</dl>";
+  const holes = w.holes || [];
+  if (holes.length) {
+    html += '<table style="margin-top:8px"><tr><th>hole</th><th>skin</th><th>nearest pin</th><th>longest drive</th><th>any lie</th></tr>';
+    holes.forEach(h => {
+      const s = h.skins;
+      const skin = !s ? "-" : s.carried ? "carried"
+        : (typeof s.winnerPlayerId === "number" || typeof s.winnerTeamIndex === "number") ? who(s.winnerPlayerId, s.winnerTeamIndex) + " +" + s.awarded
+        : s.awarded > 0 ? "split " + s.awarded + " (carry cap)" : "no skin";
+      html += "<tr><td>" + h.holeNumber + "</td><td>" + esc(skin) + "</td><td>" + esc(v11Text(v11WagerMark(h.nearestThePin))) +
+        "</td><td>" + esc(v11Text(v11WagerMark(h.longestDrive))) + "</td><td>" + esc(v11Text(v11WagerMark(h.longestDriveAnyLie))) + "</td></tr>";
+    });
+    html += "</table>";
+  }
+  $("v11Wagers").innerHTML = html;
+}
+
+function v11RenderShot() {
+  const s = v11.shot;
+  if (!s) { $("v11Shot").innerHTML = "<p class='note'>No shot.launched yet.</p>"; return; }
+  const la = s.launched || {}, co = s.completed || {};
+  const m = la.measured || co.measured, c = co.club || la.club, p = la.projected;
+  let html = '<dl class="kv">';
+  if (s.launched) {
+    html += v11Row("flown", v11Num(la.ballSpeedMs, 1, " m/s") + ", launch " + v11Num(la.launchAngleDeg, 1, " deg") + ", direction " + v11Num(la.directionDeg, 1, " deg") +
+        ", back " + v11Num(la.backSpinRpm, 0, " rpm") + ", side " + v11Num(la.sideSpinRpm, 0, " rpm")) +
+      v11Row("lie left", "power " + v11Text(la.powerPct) + "%, spin " + v11Text(la.spinPct) + "%");
+  }
+  html += v11Row("hit", (s.impacts || []).map(i => i.kind === "leaves" ? "leaves"
+      : i.kind === "cup" ? "cup"
+      : i.kind === "water" ? (i.bounced ? "water (skipped)" : "water (sank)")
+      : (i.kind === "trunk" ? "trunk " : "") + v11Text(i.surface) + (i.bounced ? "" : " (no bounce)")).join(" > "));
+  html += v11Row("measured", m ? v11Num(m.ballSpeedMs, 1, " m/s") + ", launch " + v11Num(m.launchAngleDeg, 1, " deg") + ", direction " + v11Num(m.directionDeg, 1, " deg") +
+      ", spin " + v11Num(m.totalSpinRpm, 0, " rpm") + " on " + v11Num(m.spinAxisDeg, 1, " deg") + " (back " + v11Num(m.backSpinRpm, 0) + ", side " + v11Num(m.sideSpinRpm, 0) + ")" : "null");
+  html += v11Row("club", c ? "head " + v11Num(c.headSpeedMs, 1, " m/s") + ", smash " + v11Num(c.smashFactor, 2) + ", attack " + v11Num(c.attackAngleDeg, 1, " deg") +
+      ", path " + v11Num(c.pathDeg, 1, " deg") + ", face " + v11Num(c.faceAngleDeg, 1, " deg") + ", dynamic loft " + v11Num(c.dynamicLoftDeg, 1, " deg") +
+      ", strike " + v11Num(c.impactPointXMm, 1, " mm toe") + " / " + v11Num(c.impactPointYMm, 1, " mm up")
+      : "null" + (s.completed ? "" : " (club data can arrive after launch; see shot.completed)"));
+  if (s.launched) {
+    html += v11Row("projected (raw)", p ? "carry " + v11Num(p.carryM, 1, " m") + ", apex " + v11Num(p.apexM, 1, " m") + ", offline " + v11Num(p.offlineM, 1, " m") +
+        ", curve " + v11Num(p.curveM, 1, " m") + ", descent " + v11Num(p.descentAngleDeg, 1, " deg") : "null (a putt)");
+  }
+  if (s.completed) {
+    html += v11Row("result", v11Text(co.outcome) + ": carry " + v11Num(co.carryM, 1, " m") + ", total " + v11Num(co.totalM, 1, " m") + ", apex " + v11Num(co.apexM, 1, " m") +
+        ", offline " + v11Num(co.offlineM, 1, " m") + ", descent " + v11Num(co.descentAngleDeg, 1, " deg")) +
+      v11Row("concededStrokes", co.concededStrokes);
+  } else {
+    html += v11Row("result", "in flight");
+  }
+  $("v11Shot").innerHTML = html + "</dl>";
+}
+
 function renderReadiness(r) {
   if (!r) { return; }
   const parts = [];

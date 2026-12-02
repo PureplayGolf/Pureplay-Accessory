@@ -1,12 +1,12 @@
 # Pureplay Accessory API
 
-Version 1 - early access. Revised 2026-11-10.
+Version 1.1 - early access. Revised 2026-11-24.
 
 By using the Pureplay Accessory API you agree to the Pureplay Accessory API Terms in TERMS.md.
 
 > **Status: early access.** Version 1 ships in Pureplay's early-access builds. Until Pureplay leaves
 > early access it can still change in ways that break existing apps; every such change is listed in
-> [Changes](#changes) with the date of the game update that carries it. See
+> [`CHANGELOG.md`](../CHANGELOG.md) with the date of the game update that carries it. See
 > [Implementation status](#implementation-status) for what works today.
 
 ## What it is
@@ -125,30 +125,36 @@ The server immediately sends a `hello`:
 { "type": "hello", "data": {
     "protocol": "ppaccessory",
     "version": 1,
+    "minorVersion": 1,
     "game": "Pureplay",
     "gameVersion": "1.4.2",
     "paired": false,
     "connectionId": "c-8f21a3c0d4e5",
     "serverInstanceId": "s-3b90f1e2a7b8",
     "capabilities": {
-      "events": ["state.snapshot", "context.invalidated",
+      "events": ["state.snapshot", "context.invalidated", "session.mode_changed",
+                 "launch_monitor.connected", "launch_monitor.disconnected",
+                 "launch_monitor.ready_changed", "launch_monitor.armed", "launch_monitor.disarmed",
                  "match.started", "match.ended", "match.paused", "match.resumed",
+                 "match.settings_changed", "wagers.updated",
                  "hole.started", "hole.completed", "turn.changed", "phase.changed",
                  "player.joined", "player.left", "player.changed",
                  "player.club_changed", "player.aim_changed",
                  "player.bag_changed",
-                 "shot.initialized", "shot.launched", "shot.completed",
+                 "shot.initialized", "shot.launched", "shot.impact", "shot.completed",
                  "shot.cancelled", "shot.replayed", "shot.ready_changed",
+                 "replay.started", "replay.ended",
                  "lie.changed", "ruling.required", "ruling.resolved", "score.updated"],
       "commands": ["aim.nudge", "aim.set", "aim.reset",
                    "club.set", "club.next", "club.prev", "club.reset"],
-      "snapshotSections": ["session", "course", "hole", "turn",
-                           "players", "shot", "readiness", "lie", "ruling"]
+      "snapshotSections": ["session", "launchMonitor", "settings", "course", "hole", "turn",
+                           "players", "scorecard", "wagers", "shot", "readiness", "lie", "ruling"]
     }
 } }
 ```
 
-Check `version` is one you support. **Ignore any field you do not recognise**, in this and every
+Check `version` is one you support; `minorVersion` tells you which additions the game has (see
+[Version 1.1 additions](#version-11-additions)). A game from before 1.1 sends no `minorVersion`. **Ignore any field you do not recognise**, in this and every
 other message - we add fields over time and that must not break your app.
 
 `capabilities` lists exactly what this build supports, so you can degrade gracefully against older
@@ -408,6 +414,10 @@ Example ids below (`match-123`, `shot-42`, `ruling-9`) are illustrative. Real `m
 - A practice restart mid-round: `match.ended { reason: "abandoned" }`, then
   `context.invalidated { reason: "reset" }`.
 
+When a round is abandoned, a shot that was set up and not hit is closed first with `shot.cancelled`.
+No `player.left` is sent for the players of the abandoned round: `match.ended` lists them in
+`standings`, and `context.invalidated` ends everything you knew about the match.
+
 `match.started` is sent once, when the round starts. A client that connects mid-round never sees
 it; its snapshot has everything it needs. `match.paused`, `match.resumed` and `match.ended` go to
 every subscriber while a round is in progress, including one that connected mid-round. The current
@@ -563,6 +573,11 @@ belonging to that shot and is never reused within a match. A mulligan or re-hit 
 ```
 `club` and `clubId` are `null` for a player seated on another machine.
 
+`shot.initialized` is sent once Pureplay has finished setting the shot up, so `club` is the club
+suggested for this shot and `ballLocation` is where it will be played from. The events that follow
+it, in order: `player.aim_changed` and `player.club_changed` with reason `auto` (when the aim or
+club differs from the last shot's), then one `lie.changed` for the ball's lie along the new aim.
+
 **`shot.launched`**
 ```json
 { "shotId": "shot-42", "playerId": 1,
@@ -585,7 +600,8 @@ total spin and axis.
   "lie": "Green", "holeStrokes": 2 }
 ```
 `outcome` is one of `InPlay`, `Green`, `Holed`, `OB`, `Water`, `Lost`, `Unplayable`,
-`PenaltyOnly`, `Gimme`, `AutoPutt`.
+`PenaltyOnly`, `Gimme`, `AutoPutt`. `lie` is the surface the ball stopped on, before any ruling moves
+it; a ball in a water hazard reads `Hazard`, as the `lie.changed` after it does.
 
 **`shot.cancelled`**
 ```json
@@ -603,10 +619,24 @@ passes to someone else, the hole or round ends, or the course unloads (before `m
   "playerId": 1, "reason": "mulligan" }
 ```
 `reason` is one of `mulligan`, `rehit`. Sent straight after the replacement's `shot.initialized`.
+This is a shot played again; a replay shown on screen is `replay.started`.
 A mulligan replays at once: the same player is straight back up. A re-hit comes the next time that
 player is up; an out-of-bounds re-hit is automatic and needs no ruling. What a mulligan costs depends
 on the round's rules (free, one stroke, or stroke and distance), so do not count it yourself: read
 the `score.updated` that follows.
+
+**`replay.started`** / **`replay.ended`**
+```json
+{ "matchId": "match-123", "shotId": "shot-42", "playerId": 1,
+  "holeNumber": 7, "strokeNumber": 2 }
+```
+A replay of a shot is being shown on the connected machine (the Replay button after a shot, or a
+saved replay). `replay.started` is sent when the view cuts to the replay, just before the ball
+moves; `replay.ended` when the live view returns, whether the replay ran to its end or was stopped.
+`replay.ended` carries `matchId`, `shotId` and `playerId` only. Nothing else is sent for the
+replayed flight: no `shot.launched`, `shot.impact` or `shot.completed`. A saved replay from another
+round carries that round's `shotId`, which you will not have seen. Replays are per machine: one
+shown on another player's machine is not reported here.
 
 **`lie.changed`**
 ```json
@@ -659,6 +689,13 @@ rulings Pureplay raises in Version 1:
 When a ruling is withdrawn rather than answered (the turn moved on, a reset, or this machine is not
 hosting the round) `resolved` is `false`, `selectedAction` and `dropLocation` are `null` and
 `penaltyStrokes` is `0`.
+
+`outcome` is why the ruling was raised (`Water` for hazard relief), not the result of a later shot.
+A ruling with `blocksPlay` `false` (hazard relief, a drop offer) stays open while the player may
+still answer it. Playing the next shot accepts it: `ruling.resolved` then arrives with
+`selectedAction` `AcceptShot` and `resolved` `true`, once that shot has come to rest, just ahead of
+its `shot.completed`. It is not sent at launch, because a swing that does not count (a lost ball)
+leaves the offer open.
 
 **`score.updated`**
 ```json
@@ -812,11 +849,278 @@ Read this before driving anything physical from these numbers.
   the feet"; for a left-handed player it is "ball below the feet".
 - **Handedness does not invert these.** The geometry above is fixed. Apply handedness yourself if
   your device needs it.
+- **To label them**: `slopeUpDownDeg` above zero is UPHILL, below zero DOWNHILL.
+  `slopeLeftRightDeg` above zero means the ground falls away to the LEFT (it is higher on the
+  right), below zero to the RIGHT. Pureplay's own lie panel shows the unsigned angle with an arrow
+  pointing downhill, so a positive `slopeLeftRightDeg` reads "Left" in game.
 
 A caution on precision: these values come from sampling the ground around the ball, and are
 intended for display, feedback and coarse platform positioning. They are not a survey-grade
 measurement of the surface. If you are driving a moving floor, treat them as an input to your own
 smoothing and limits rather than as an absolute target.
+
+---
+
+## Version 1.1 additions
+
+Everything in this section arrived with protocol 1.1 (`hello.minorVersion` is `1`). A game on 1.0
+sends none of it. The examples earlier in this document show the 1.0 shape; these fields sit beside
+them.
+
+### Version numbers
+
+`hello` carries `version` (major) and `minorVersion`; the snapshot carries `session.apiVersion` and
+`session.apiMinorVersion`. A missing minor means 1.0.
+
+### Replays
+
+`replay.started` and `replay.ended` report a shot replay being shown on screen. They are described
+with the other shot events, under [Shot](#shot).
+
+### Course table and round par
+
+`course` in the snapshot, and `match.started`, carry the whole course:
+
+```json
+"course": { "courseId": "StAndrews", "displayName": "St Andrews",
+            "holeCount": 18, "totalPar": 72, "roundPar": 36,
+            "holes": [ { "number": 1, "par": 4, "strokeIndex": 11, "inPlay": true,
+                         "yardages": [ { "tee": "Championship", "yards": 376 },
+                                       { "tee": "Standard", "yards": 355 } ] } ] }
+```
+
+- `holes` has one entry per hole of the course. Do not assume 18.
+- `totalPar` is the whole course at its own par. `roundPar` is the round being played: only the
+  holes with `inPlay: true`, each at the par this round plays it (a par-3 or putting tee plays its
+  own par). Use `roundPar` for a scoreboard, `totalPar` to describe the course.
+- `par` on a hole is the round's par for it. `yardages` are whole yards per tee; a player's tee is
+  `players[].tee`.
+- In `match.started` the same data is flat: `roundPar` and `holes` beside `totalPar`.
+- `course` is `null` wherever no course is loaded.
+
+### Scorecard
+
+The snapshot has a top-level `scorecard`: every player's finished holes.
+
+```json
+"scorecard": [ { "playerId": 1,
+                 "holes": [ { "holeNumber": 1, "par": 4, "strokes": 5, "netStrokes": 4,
+                              "putts": 2, "gimme": true, "autoPuttStrokes": 0,
+                              "conceded": false, "holedOut": true,
+                              "fairwayInRegulation": "Left", "greenInRegulation": "Made" } ] } ]
+```
+
+- A hole appears when that player finishes it, so the number of rows is the holes they have played.
+  A mulligan that reopens a holed-out hole removes its row until it is finished again.
+- `putts` counts every putt on the card, **including a gimme's stroke** and auto-putt strokes.
+  `gimme` says the last one was given; `autoPuttStrokes` is how many the auto-putt ring added.
+- `fairwayInRegulation` (FIR) is the tee shot on a par 4 or longer: `Fairway`, `Left`, `Right`, or `NotApplicable`.
+- `greenInRegulation` (GIR) is the green in regulation: `Made`, or where the miss finished (`Long`, `Short`, `Left`,
+  `Right`), or `NotApplicable`.
+- `conceded` is `true` when the hole ended without the ball in the cup: the player conceded, the
+  round's stroke limit ended it, or a match-play hole was already decided and the ball was picked
+  up. (A conceded putt is a gimme, not this.) `holedOut` is
+  `false` for a conceded hole. The same `conceded` flag is on `players[].hole`, `score.updated` and
+  each `hole.completed.results[]` row, so a concede never has to be inferred.
+- In Scramble, Shamble and Alternate Shot the team plays one ball, and each member's row is the
+  team's. `strokes` is the team score; `netStrokes`, `putts`, `gimme`, `autoPuttStrokes`,
+  `fairwayInRegulation` and `greenInRegulation` are `null`.
+- Between snapshots, `hole.completed.results[]` and `score.updated` carry the same `putts`, `gimme`,
+  `fairwayInRegulation` and `greenInRegulation` for the hole in play, and `players[].hole.gimme` joins `players[].hole.putts`.
+- `shot.completed.concededStrokes` is the strokes that shot holed out without a swing: `1` for a
+  gimme, 1 to 3 for an auto-putt, else `0`.
+
+`players[].totalStrokes`, `score.updated.totalStrokes` and the standings' `totalStrokes` are gross
+strokes over the holes that player has **finished**, the same holes `toPar` covers. In the three
+team formats above they are the team's.
+
+### What the ball hit
+
+`shot.impact` is sent each time the ball in flight strikes something:
+
+```json
+{ "shotId": "shot-42", "playerId": 1, "kind": "ground", "surface": "Concrete", "bounced": true }
+```
+
+- `kind` is one of `ground`, `trunk`, `leaves`, `water`, `cup`.
+- `surface` is the course's own surface name, the same vocabulary as `lie.surface` (`Fairway`,
+  `Rough`, `Bunker`, `Concrete`...). For `trunk` it is the tree's trunk surface, for `water` it is
+  `Water`, and for `leaves` and `cup` it is `null`.
+- **Leaves** are the ball entering a tree's canopy. It passes through them, so there is no surface,
+  and never the ground underneath. One event per canopy entered.
+- **Water**: `bounced: true` is a skip (the ball left the water again and flies on, so more impacts
+  can follow); `bounced: false` means it sank. A sunk ball striking the bed sends nothing more.
+- **Ground**: one event per landing, so a shot that lands and bounces twice sends three. `bounced`
+  is `false` when the ball landed and stayed down. Nothing is sent while the ball rolls.
+- **Cup**: the ball struck the hole's rim or wall. A ball rattles in the cup several times on the way
+  down, so `cup` is sent once per visit: another is sent only after the ball has hit something else.
+  A holed shot sends one `cup` and then `shot.completed` with outcome `Holed`. A **lip-out** is a
+  `cup` on a shot that does not finish `Holed`; the small hop the ball takes coming out usually follows
+  as a `ground` impact on `Green`.
+- A putt that never touches the cup sends nothing while it rolls on the green. If it drops into a
+  bunker or runs off into the rough, that landing is sent with its surface.
+- That is all it carries, on purpose: no position, speed or lie detail. The lie the ball ends on is
+  `lie.changed` and `shot.completed`.
+- Like the rest of the shot family, it is sent by the machine running the round.
+
+### Wagers and side contests
+
+The snapshot has a top-level `wagers` section, and `wagers.updated { matchId, changedHoles, wagers }`
+sends it whole whenever anything in it changes: a skin won or carried, a new nearest the pin or
+longest drive, a total or a leader moving. Subscribe to that one event to follow the contests live.
+
+```json
+"wagers": { "enabled": true,
+            "skins": { "atStake": 2,
+                       "totals": [ { "playerId": 1, "teamIndex": null, "skins": 3, "rank": 1 },
+                                   { "playerId": 2, "teamIndex": null, "skins": 0, "rank": 2 } ] },
+            "holes": [ { "holeNumber": 1,
+                         "skins": { "winnerPlayerId": 1, "winnerTeamIndex": null, "awarded": 3, "carried": false },
+                         "nearestThePin": null,
+                         "longestDrive": { "playerId": 1, "distanceM": 251.4 },
+                         "longestDriveAnyLie": { "playerId": 2, "distanceM": 263.0 } },
+                       { "holeNumber": 2,
+                         "skins": { "winnerPlayerId": null, "winnerTeamIndex": null, "awarded": 0, "carried": true },
+                         "nearestThePin": { "playerId": 2, "distanceM": 1.52 },
+                         "longestDrive": null, "longestDriveAnyLie": null } ],
+            "leaders": { "nearestThePinPar3": { "playerId": 2, "distanceM": 1.52, "holeNumber": 2 },
+                         "nearestThePinPar4": null, "nearestThePinPar5": null,
+                         "longestDrive": { "playerId": 1, "distanceM": 251.4, "holeNumber": 1 },
+                         "longestDriveAnyLie": { "playerId": 2, "distanceM": 263.0, "holeNumber": 1 } } }
+```
+
+- **Units, not money.** Everything here is skins and metres. The stakes are in `settings.wagers`;
+  multiply if you want amounts. `enabled` says whether money is riding on the round; the contests
+  are tracked either way.
+- `skins` is `null`, here and on every hole, when the round does not play skins.
+- `skins.atStake` is what the next undecided hole is worth: one skin plus every skin carried into it.
+- A hole's skin: a winner and `awarded` (carried skins included) when it was won; `carried: true`
+  with no winner when it was tied and rolled over; no winner with `awarded` above zero when the
+  carry cap paid the carried skins out between the tied players; no winner and `awarded: 0` when it
+  was tied with carry-overs off.
+- The skin's winner is a player in individual play (`winnerPlayerId`) and a team in a team game
+  (`winnerTeamIndex`). `totals` follows the same rule. Nearest the pin and longest drive always name
+  a player.
+- `longestDrive` is the contest: a par-4 or par-5 tee shot at rest in the fairway. `longestDriveAnyLie`
+  accepts any lie still in play and is a stat only.
+- `leaders` are the round's current holders: nearest the pin per par class, and each longest drive.
+- `changedHoles` lists the holes whose own result changed; it is empty when only totals or leaders
+  moved. The results are rebuilt as scores change, so a mulligan or a ruling can change a hole
+  already listed.
+- `wagers` is `null` until a round is set up, and `wagers.updated` is sent in a round only.
+
+### Before the shot: lie penalty and elevation
+
+`lie` in the snapshot, and `lie.changed`, gain:
+
+```json
+"powerMinPct": 85, "powerMaxPct": 95, "spinMinPct": 60, "spinMaxPct": 80,
+"elevationToAimM": 3.2, "elevationToPinM": -1.4
+```
+
+- The four percentages are what the lie leaves of a full shot, as a range, exactly as the in-game
+  panel shows it before the swing. `100` and `100` is no penalty. The game picks the value inside
+  the range at impact; `shot.launched` then carries the one applied, as `powerPct` and `spinPct`.
+- `elevationToAimM` and `elevationToPinM` are the height of the aim marker and of the pin above the
+  ball, in metres. Positive is uphill. With no aim marker placed the shot is aimed at the pin, so
+  `elevationToAimM` then equals `elevationToPinM` (`players[].aim` is `null` when no marker is
+  placed). Both are `null` when there is no pin.
+- `normalWorld` now always agrees with the two slope angles.
+
+### Wind and the round's settings
+
+The snapshot has a `settings` section, `match.started` carries the same object, and
+`match.settings_changed { matchId, settings }` sends it whole whenever anything in it changes.
+`settings` is `null` until a round has been set up. It holds the round as configured: `format`,
+`scoringModel`, `teamStructure`, `holes` (the hole numbers in play), `pinSet`, `defaultTee`, and the
+blocks `putting`, `conditions`, `mulligans`, `concede`, `wagers`, `teams`, plus `stableford`,
+`matchPlay`, `scramble`, `shamble`, `alternateShot` and `tournament`, each `null` unless it applies.
+
+```json
+"conditions": { "weather": "Clear", "wind": "ModerateBreeze",
+                "windSpeedMs": 4.6, "windTowardDeg": 225.0,
+                "greenSpeedStimp": 10.5, "greenFirmness": "Normal", "greenFirmnessLevel": null,
+                "fairwayFirmness": "Normal", "fairwayFirmnessLevel": null, "elevationM": 12.0 },
+"putting":    { "mode": "SimPutting", "gimme": true, "gimmeRadiusM": 1.5,
+                "onePuttRadiusM": null, "twoPuttRadiusM": null }
+```
+
+- `windSpeedMs` and `windTowardDeg` are the wind blowing now, including a change the player makes
+  mid-round. `windTowardDeg` is the compass bearing the wind blows **toward**: `0` is north, `90`
+  east. It is not relative to the shot.
+- `players[].tee`, `players[].color` and `players[].colorName` join the player object.
+
+**Colours.** A colour is always sent twice: `color` is the hex code (`"#RRGGBB"`) and `colorName` is
+the game's own word for it (`"Red"`, `"Blue"`...). In a team game `settings.teams` lists each team:
+
+```json
+"teams": [ { "teamIndex": 0, "name": "Team Red",  "color": "#D32F2F", "colorName": "Red" },
+           { "teamIndex": 1, "name": "Team Blue", "color": "#1976D2", "colorName": "Blue" } ]
+```
+
+- `players[].color` / `colorName` are that player's team colour, the colour the game shows them in.
+  In individual play each player has their own.
+- `colorName` is display text: it comes in the game's language, so match on `color` and show
+  `colorName`. It is `null` for a colour the game has no word for.
+- `teams` is empty outside a team game. `name` is the team's name as the players set it.
+
+### Launch monitor
+
+The snapshot has a `launchMonitor` section, always an object:
+
+```json
+"launchMonitor": { "name": "Square Omni", "connection": "Connected", "connected": true,
+                   "readyState": "BallDetected", "ballDetection": true, "ballDetected": true,
+                   "armed": true }
+```
+
+Five events carry that same object: `launch_monitor.connected`, `launch_monitor.disconnected`,
+`launch_monitor.ready_changed`, `launch_monitor.armed` and `launch_monitor.disarmed`.
+
+- **`armed` is the "ready to hit" signal**: the monitor is connected and will take a swing now.
+  `launch_monitor.armed` and `launch_monitor.disarmed` fire on its edges, after whichever of the
+  other three explains the change. Trigger on these rather than decoding `readyState`.
+- `readyState` is `NotReady`, `Ready`, `BallDetected` or `Processing`, as the device reports it.
+- `ballDetected` is `null` unless `ballDetection` is `true`: some devices cannot sense the ball and
+  only report that they are armed.
+- `name` is `null` with no launch monitor selected.
+
+### Session mode
+
+`session.mode` is `Round`, `CoursePractice`, `DrivingRange` or `Training` (`null` in the menu), and
+`session.drill` names the Training Center drill (`Target`, `ShotShaping`, `Ladder`, `WedgeMatrix`,
+`BagMapping`, `FreePractice`), else `null`. `session.mode_changed { matchId, mode, drill }` follows
+them. `match.*` and `hole.*` events are sent in a round only.
+
+### Launch monitor and club data on a shot
+
+`shot.launched` and `shot.completed` gain two objects, and `shot.launched` a third:
+
+```json
+"measured":  { "ballSpeedMs": 64.1, "launchAngleDeg": 17.9, "directionDeg": -1.5,
+               "totalSpinRpm": 6100, "spinAxisDeg": -2.6, "backSpinRpm": 6094, "sideSpinRpm": -277 },
+"club":      { "headSpeedMs": 38.2, "smashFactor": 1.41, "attackAngleDeg": -3.1,
+               "pathDeg": 1.2, "faceAngleDeg": -0.4, "dynamicLoftDeg": 21.5,
+               "impactPointXMm": 6.5, "impactPointYMm": -3.0 },
+"projected": { "carryM": 151.3, "apexM": 27.0, "offlineM": -3.8, "curveM": 0.2,
+               "descentAngleDeg": 46.1 }
+```
+
+- `measured` is the strike as it was read, before the lie penalty and any power boost. The
+  top-level `ballSpeedMs`, `launchAngleDeg`, `backSpinRpm` and `sideSpinRpm` remain what the ball
+  flew with. `measured` is `null` when the game holds no reading.
+- `club` is the launch monitor's club data, `null` when it sent none. **It often arrives after the
+  ball data**, so expect `null` on `shot.launched` and read it from `shot.completed`.
+- `club.impactPointXMm` and `impactPointYMm` are where on the club face the ball was struck, in
+  millimetres from the sweet spot: positive X is toward the toe, positive Y is above centre. Both
+  are `0` when the launch monitor does not measure it, so `0, 0` alone does not mean a centred
+  strike.
+- `projected` (on `shot.launched`) is the flight that strike would have on flat ground at sea level
+  with no wind: the game's "raw" carry, apex and offline. `null` for a putt.
+- `shot.completed` also gains `offlineM` (where the ball finished off the aim line, positive to the
+  right, `null` with no aim) and `descentAngleDeg` (`null` when the ball never landed).
+- Positive `directionDeg`, `spinAxisDeg`, `sideSpinRpm` and `offlineM` are to the right. Nothing is
+  mirrored for a left-handed player.
 
 ---
 
@@ -972,7 +1276,8 @@ Reconnect with a backoff: 1s, 2s, 4s, up to about 30s. Do not hammer it.
 
 ## Versioning
 
-`version` in `hello` is the major version. We add fields and events without bumping it, so:
+`version` in `hello` is the major version and `minorVersion` the minor (absent means 0). We add
+fields and events by bumping the minor only, so:
 
 - ignore fields you do not recognise
 - ignore event types you do not recognise
@@ -1044,39 +1349,9 @@ or the examples.
 
 ## Changes
 
-`session.apiVersion` stays `1` through early access. Changes are dated instead; check this list when a
-Pureplay update lands.
-
-### 2026-11-10
-
-Breaking:
-
-- Absent values are `null` instead of a placeholder: readiness `shotId` (was `""`) and `playerId`
-  (was `-1`), in the snapshot and `shot.ready_changed`; `players[].ball` and `aim` (were
-  `[0, 0, 0]`); `session.scoringModel` at the main menu (was `""`); `id` on a response with no request
-  id to echo (was `""`).
-- The snapshot's `shot` is `null` between shots, from `shot.completed` until the next
-  `shot.initialized`.
-- `hole.started.yards` is measured from the tee all players share, and is `null` when they are on
-  different tees. It used to follow the round's default tee.
-- `aim.reset` and `club.reset` apply Pureplay's default aim and suggested club. They used to undo
-  what your app had changed during the shot.
-- New error code `not_allowed`, for a command that is not in `readiness.allowedCommands` or that the
-  game refuses. `allowedCommands` now leaves out what the current drill or match does not accept.
-- A `playerId` that is not in the match is `bad_request` "Unknown player." (was `not_ready`).
-- `context.invalidated` is `ended` when leaving after a completed round (was `loading`), and a single
-  `ended` when quitting mid-round (was `reset` then `loading`).
-
-Other changes:
-
-- `pair` while new apps are turned off is answered `forbidden_scope` and then closed `4403`. The
-  socket used to stay open.
-- `pair` without a token on a connection that is already paired is `bad_request` "Already paired.".
-- A `command` message with a missing or non-string `command` is `bad_request`.
-- Event and command names are case-insensitive.
-- `shot.cancelled` with `superseded` is sent as soon as play moves past an unplayed shot.
-- On joined machines, `lie.changed` is sent once per shot, after the host's ball comes to rest.
-- New snapshot field `session.paused`.
+Every change to the API is listed, newest first, in [`CHANGELOG.md`](../CHANGELOG.md), dated by the
+Pureplay update that carries it. `session.apiVersion` stays `1` through early access; check the
+changelog when a Pureplay update lands.
 
 ## Implementation status
 
@@ -1094,7 +1369,7 @@ designed, not built. This table is updated as parts land.
 | `pair` refused with new apps turned off closes `4403`; "Already paired." | Verified | |
 | `subscribe`, event filters, `snapshot: true`, `state.get`, envelope and `seq` | Verified | |
 | Case-insensitive event and command names; `id: null` on responses with no id to echo | Verified | |
-| All 26 events with the payloads in this document | Built | Lifecycle, shot, turn, hole and score events verified in a single-player round |
+| The 26 version 1.0 events with the payloads in this document | Built | Lifecycle, shot, turn, hole and score events verified in a single-player round |
 | `match.paused`, `match.resumed` | Built | Not sent by current builds: nothing pauses a round |
 | `lie.changed` on joined machines, once per shot after the host's rest | Built | |
 | `hole.started.yards` from the shared tee, `null` for mixed tees | Verified | |
@@ -1106,3 +1381,15 @@ designed, not built. This table is updated as parts land.
 | Rejection codes | Verified | |
 | Rejecting `aim.set` targets outside the playable area | Planned | Only non-numeric targets are rejected today |
 | `players[].bag`, `player.bag_changed` | Built | |
+| 1.1: `minorVersion`, `session.mode` and `session.mode_changed`, `players[].tee` and `color` | Built | |
+| 1.1: `settings`, `match.settings_changed`, live wind | Built | |
+| 1.1: `launchMonitor`, `launch_monitor.*` including `armed` / `disarmed` | Built | What "ready" means varies by device; not yet checked on hardware |
+| 1.1: `course.holes`, `course.roundPar` | Built | |
+| 1.1: `scorecard`, with putts, gimmes, concedes, fairway and green in regulation | Built | |
+| 1.1: `totalStrokes` over finished holes | Built | Read `0` in individual play before 1.1 |
+| 1.1: lie power and spin range, elevation to aim and pin | Built | |
+| 1.1: `measured`, `club` and `projected` on shots; `offlineM`, `descentAngleDeg`, `concededStrokes` | Built | |
+| 1.1: `shot.impact`, including `cup` | Verified | Single machine: ground, trunk, leaves, water, bunker from the green, cup and lip-out |
+| 1.1: `replay.started`, `replay.ended` | Verified | Single machine |
+| 1.1: `wagers`, `wagers.updated` | Built | |
+| The shot family, `hole.completed` and ruling answers on a joined machine in a networked round | Planned | Sent on the machine hosting the round today |

@@ -1,6 +1,6 @@
 # Test client
 
-A single-file browser client that exercises the whole Version 1 API: pairing, subscriptions and
+A single-file browser client that exercises the whole Version 1.1 API: pairing, subscriptions and
 event filters, snapshots, every event, all seven commands, the readiness gate, rate limiting and
 the rejection codes. Use it to see what Pureplay actually sends before you write your own client,
 or to check your understanding of the [spec](../../docs/protocol.md).
@@ -34,6 +34,7 @@ Work down the numbered panels.
 | 3 Readiness | Play a shot and watch the panel | `shot.ready_changed` firing on each transition, with its blockers |
 | 4 Commands | `club.set`, `club.next`, `aim.nudge`, then the two resets | Each reply reports the resulting state, so clamping or snapping is visible |
 | 5 Error paths | Each button | One specific rejection code apiece, including a 65-character `id` |
+| 1.1 panels | Play a hole with a launch monitor connected | **Launch monitor**: `armed` flipping as the device readies. **Round and conditions**: mode, wind, putting rules. **Before the shot**: the lie's power and spin range and the elevation to the aim marker and pin. **Course and scorecard**: the hole table, then each player's strokes, putts (`g` marks a gimme), fairway and green as holes finish. **Wagers**: the skins at stake, each hole's skin, nearest the pin and longest drive, and the round's leaders. **Last shot**: what the ball hit on the way (ground, trunk, leaves, water), flown, measured, club and projected figures |
 
 Try a command while a shot is in progress, or on another player's turn. It should come back
 `not_ready` with the blocker list attached.
