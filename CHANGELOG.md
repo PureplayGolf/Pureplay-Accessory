@@ -7,6 +7,20 @@ carries it; check this list when an update lands. The specification is
 `session.apiVersion` stays `1` through early access. `hello.minorVersion` and
 `session.apiMinorVersion` tell you which additions a game has.
 
+## 2026-12-04
+
+Breaking:
+
+- **World positions are restricted to approved apps.** `hole.pin`, `players[].ball` and `aim`,
+  `shot.initialized.ballLocation`, `shot.completed.start` and `end`, `ruling.resolved.dropLocation`,
+  `player.aim_changed.previous` and `current`, and `aim` in the response to an aim command are now
+  `null`. `player.aim_changed` still fires when the aim moves.
+- **`aim.set` is restricted to approved apps.** It is answered `forbidden_scope` and is no longer in
+  `readiness.allowedCommands`. `aim.nudge` and `aim.reset` are unchanged.
+
+Contact Pureplay Golf for further information. See
+[Restricted to approved apps](docs/protocol.md#restricted-to-approved-apps).
+
 ## 2026-11-24 (protocol 1.1)
 
 Breaking:

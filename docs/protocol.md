@@ -474,7 +474,7 @@ command to return to a safe neutral state.** `reason` is one of `loading`, `rese
 { "matchId": "match-123", "holeNumber": 7, "par": 4, "strokeIndex": 3,
   "yards": 410, "pin": [420.0, 91.0, 4.1], "playerIds": [1, 2] }
 ```
-`pin` is the cup in play. This event is sent before the game picks who tees off, so `yards` is
+`pin` is the cup in play, [restricted to approved apps](#restricted-to-approved-apps). This event is sent before the game picks who tees off, so `yards` is
 measured from the tee all the players share. It is `null` when the players are on different tees, and
 when the course has no yardage for the shared tee. Read `hole.yards` from the snapshot once a turn
 has started to get the yardage from the active player's tee.
@@ -545,7 +545,9 @@ bag entry.
   "previous": [418.0, 90.0, 4.1], "current": [420.0, 91.0, 4.1],
   "reason": "api_command" }
 ```
-`previous` or `current` is `null` when the aim marker is hidden (on the green, or close enough to
+`previous` and `current` are the aim positions,
+[restricted to approved apps](#restricted-to-approved-apps): the event still tells you the aim moved.
+For an approved app either is `null` when the aim marker is hidden (on the green, or close enough to
 aim straight at the cup). `reason` has the same values as `player.club_changed`: `user_selected`,
 `api_command` or `auto`.
 
@@ -574,7 +576,8 @@ belonging to that shot and is never reused within a match. A mulligan or re-hit 
 `club` and `clubId` are `null` for a player seated on another machine.
 
 `shot.initialized` is sent once Pureplay has finished setting the shot up, so `club` is the club
-suggested for this shot and `ballLocation` is where it will be played from. The events that follow
+suggested for this shot and `ballLocation` is where it will be played from
+([restricted to approved apps](#restricted-to-approved-apps)). The events that follow
 it, in order: `player.aim_changed` and `player.club_changed` with reason `auto` (when the aim or
 club differs from the last shot's), then one `lie.changed` for the ball's lie along the new aim.
 
@@ -685,7 +688,8 @@ rulings Pureplay raises in Version 1:
   "penaltyStrokes": 1, "dropLocation": [130.2, 90.4, 3.8], "resolved": true }
 ```
 `selectedAction` is one of `AcceptShot`, `RehitWithPenalty`, `TakeDrop`, `ConcedeHole`,
-`ApplyGimme`, `Discard`, `Mulligan`. `dropLocation` is `null` when the answer involved no drop.
+`ApplyGimme`, `Discard`, `Mulligan`. `dropLocation` is [restricted to approved apps](#restricted-to-approved-apps); for an approved app it
+is `null` when the answer involved no drop.
 When a ruling is withdrawn rather than answered (the turn moved on, a reset, or this machine is not
 hosting the round) `resolved` is `false`, `selectedAction` and `dropLocation` are `null` and
 `penaltyStrokes` is `0`.
@@ -818,10 +822,32 @@ The snapshot is always valid, whatever the game is doing. Sections that do not c
 | Ruling pending | `ruling` populated; `readiness.blockers` contains `awaiting_decision` when it blocks play |
 | Match ended, results showing | `session.matchActive` false, `course` and `players` retained, `shot` and `lie` `null` |
 
+### Restricted to approved apps
+
+World-space positions and the `aim.set` command are available to **approved apps only**. Contact
+Pureplay Golf for further information.
+
+- These fields are `null` for an app that is not approved:
+  - `hole.pin` (snapshot and `hole.started`)
+  - `players[].ball` and `players[].aim` (snapshot, `player.joined`, `player.changed`)
+  - `shot.initialized.ballLocation`
+  - `shot.completed.start` and `end`
+  - `ruling.resolved.dropLocation`
+  - `player.aim_changed.previous` and `current`
+  - `aim` in the response to an aim command
+- An approved app receives each as an `[x, y, z]` array in metres, world space. The examples in this
+  document show that form, and show `aim.set` in `allowedCommands`.
+- `player.aim_changed` still fires when the aim moves.
+- For an app that is not approved, `aim.set` is answered `forbidden_scope` and is not in
+  `readiness.allowedCommands`. It stays in `hello.capabilities.commands`. `aim.nudge` and `aim.reset`
+  work as before.
+- Distances, elevations, slopes and `normalWorld` are not restricted.
+
 ### Units and conventions
 
 - Distances are **metres**, speeds **metres per second**, angles **degrees**, spin **RPM**.
-- Positions are `[x, y, z]` arrays in metres, world space, `z` up.
+- Positions are `[x, y, z]` arrays in metres, world space, `z` up. They are
+  [restricted to approved apps](#restricted-to-approved-apps); every other app receives `null`.
 - Enumerated values are always **strings** (`"AwaitShot"`, `"Iron7"`, `"Fairway"`), never numbers.
 - `playerId` is a number, stable for the whole round. Match players between messages on it.
 - `profileId` is optional, may be `null`, and is stable across rounds. It identifies a profile
@@ -1157,7 +1183,7 @@ is hidden), and `aim.nudge` adds the `deltaDeg` actually applied after clamping:
 | Command | Data | What it does |
 |---|---|---|
 | `aim.nudge` | `{ playerId?, deltaDeg }` | Turn the aim left (negative) or right (positive) |
-| `aim.set` | `{ playerId?, target: [x,y,z] }` | Aim at a world position |
+| `aim.set` | `{ playerId?, target: [x,y,z] }` | Aim at a world position. [Restricted to approved apps](#restricted-to-approved-apps): refused with `forbidden_scope` otherwise |
 | `aim.reset` | `{ playerId? }` | Apply Pureplay's default aim for the ball where it lies |
 | `club.set` | `{ playerId?, clubId }` | Select a club from the player's bag |
 | `club.next` / `club.prev` | `{ playerId? }` | Step through the player's bag |
@@ -1201,7 +1227,7 @@ can help the player line up. It cannot swing for them.
 - `id` maximum 64 characters. `client` name maximum 64 characters. Longer values are refused with
   `bad_request`.
 - `deltaDeg` is clamped to plus or minus 45 degrees per call. The reply reports the value applied.
-- `aim.set` accepts any three finite numbers today. Rejecting targets outside the playable area is
+- `aim.set` (approved apps only) accepts any three finite numbers today. Rejecting targets outside the playable area is
   planned (see Implementation status).
 - Rate limits are **per connection**: 20 commands per second, burst 40. The allowance starts empty
   when you connect and fills at 20 per second, so a command sent in the first few milliseconds of a
@@ -1222,7 +1248,7 @@ Drive your UI from `readiness` and most rejections disappear. The codes:
 | Code | Meaning |
 |---|---|
 | `unauthorised` | Not paired yet; or your token is dead, your request was denied, timed out, or the app was removed (the socket then closes with the matching code below) |
-| `forbidden_scope` | You were granted read-only, the player has turned off **Let Apps Change Aim and Club**, or (on `pair`, which then closes `4403`) the player has turned off **Ask about new apps** |
+| `forbidden_scope` | You were granted read-only, the command is [restricted to approved apps](#restricted-to-approved-apps) (`aim.set`), the player has turned off **Let Apps Change Aim and Club**, or (on `pair`, which then closes `4403`) the player has turned off **Ask about new apps** |
 | `not_ready` | The game will not accept that right now - see `blockers` on the response |
 | `not_allowed` | The game is ready, but not for this command: it is not in `readiness.allowedCommands` (a drill that aims for the player, club suggestion off), or the game refused the placement |
 | `rate_limited` | Slow down, see `retryAfterMs` - also sent to `pair` during the pairing cooldown |
